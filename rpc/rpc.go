@@ -113,10 +113,7 @@ func (instance *RPC) Start() {
 	go instance.Run()
 }
 
-// Run starts the RPC instance in the foreground.
-// This means: This method is a blocking method.
-func (instance *RPC) Run() {
-	defer panics.DefaultPanicHandler()
+func (instance *RPC) newHandler() http.Handler {
 	container := restful.NewContainer()
 
 	ws := new(restful.WebService)
@@ -130,20 +127,27 @@ func (instance *RPC) Run() {
 
 	ws.Route(ws.GET("/service/{serviceName}").To(instance.service))
 	ws.Route(ws.GET("/service/{serviceName}/config").To(instance.serviceConfig))
+	ws.Route(ws.GET("/service/{serviceName}/status").To(instance.serviceStatus))
 	ws.Route(ws.GET("/service/{serviceName}/state").To(instance.serviceStatus))
 	ws.Route(ws.GET("/service/{serviceName}/pid").To(instance.servicePid))
 
 	ws.Route(ws.POST("/service/{serviceName}/start").To(instance.serviceStart))
 	ws.Route(ws.POST("/service/{serviceName}/restart").To(instance.serviceRestart))
-	ws.Route(ws.POST("/service/{serviceName}/status").To(instance.serviceStart))
 	ws.Route(ws.POST("/service/{serviceName}/stop").To(instance.serviceStop))
 	ws.Route(ws.POST("/service/{serviceName}/kill").To(instance.serviceKill))
 	ws.Route(ws.POST("/service/{serviceName}/signal").To(instance.serviceSignal))
 
 	container.Add(ws)
+	return container
+}
+
+// Run starts the RPC instance in the foreground.
+// This means: This method is a blocking method.
+func (instance *RPC) Run() {
+	defer panics.DefaultPanicHandler()
 
 	server := &http.Server{
-		Handler:  container,
+		Handler:  instance.newHandler(),
 		ErrorLog: log.New(instance.logger.NewOutputStreamWrapperFor(logger.Debug), "", 0),
 	}
 	instance.logger.Log(logger.Debug, "Rpc will bind to %v...", instance.conf.Listen)

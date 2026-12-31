@@ -17,6 +17,8 @@ func actionWrapper(clientFactory *client.Factory, command func(client *client.Cl
 			err = command(cli)
 		}
 		switch err.(type) {
+		case nil:
+			return nil
 		case client.ConflictError, client.AccessDeniedError, client.ServiceNotFoundError:
 			_, _ = fmt.Fprintln(os.Stderr, err.Error())
 		default:
