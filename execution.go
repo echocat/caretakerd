@@ -22,7 +22,7 @@ type Execution struct {
 	executable      Executable
 	executions      map[*service.Service]*service.Execution
 	restartRequests map[*service.Service]bool
-	stopRequests    map[*service.Service]bool
+	stopRequests    map[*service.Service]chan struct{}
 	masterExitCode  *values.ExitCode
 	masterError     error
 	lock            *ssync.RWMutex
@@ -38,7 +38,7 @@ func NewExecution(executable Executable) *Execution {
 		masterExitCode:  nil,
 		executions:      map[*service.Service]*service.Execution{},
 		restartRequests: map[*service.Service]bool{},
-		stopRequests:    map[*service.Service]bool{},
+		stopRequests:    map[*service.Service]chan struct{}{},
 		lock:            new(ssync.RWMutex),
 		wg:              new(ssync.WaitGroup),
 	}
@@ -140,8 +140,7 @@ func (instance *Execution) drive(target *service.Execution) {
 func (instance *Execution) isAlreadyStopRequested(target *service.Execution) bool {
 	instance.doRLock()
 	defer instance.doRUnlock()
-	stopRequested, ok := instance.stopRequests[target.Service()]
-	return ok && stopRequested
+	return instance.stopRequests[target.Service()] != nil
 }
 
 func (instance *Execution) recreateExecution(target *service.Execution) (*service.Execution, error) {
@@ -159,13 +158,13 @@ func (instance *Execution) recreateExecution(target *service.Execution) (*servic
 }
 
 func (instance *Execution) checkAfterExecutionStates(target *service.Execution, exitCode values.ExitCode, err error) (doRestart bool, respectDelay bool) {
-	if _, ok := err.(service.StoppedOrKilledError); ok {
-		doRestart = false
-	} else if _, ok := err.(service.UnrecoverableError); ok {
+	if _, ok := err.(service.UnrecoverableError); ok {
 		doRestart = target.Service().Config().CronExpression.IsEnabled() && instance.masterExitCode == nil
 	} else if instance.checkRestartRequestedAndClean(target.Service()) {
 		doRestart = true
 		respectDelay = false
+	} else if _, ok := err.(service.StoppedOrKilledError); ok {
+		doRestart = false
 	} else if target.Service().Config().SuccessExitCodes.Contains(exitCode) {
 		doRestart = (target.Service().Config().CronExpression.IsEnabled() && instance.masterExitCode == nil) || target.Service().Config().AutoRestart.OnSuccess()
 	} else {
@@ -221,13 +220,21 @@ func (instance *Execution) checkRestartRequestedAndClean(target *service.Service
 	return result
 }
 
-func (instance *Execution) registerStopRequestsFor(executions ...*service.Execution) {
+func (instance *Execution) requestStop(target *service.Service) (*service.Execution, <-chan struct{}, error) {
 	instance.doWLock()
 	defer instance.doWUnlock()
-	for _, execution := range executions {
-		instance.stopRequests[execution.Service()] = true
-		delete(instance.restartRequests, execution.Service())
+	execution, ok := instance.executions[target]
+	if !ok {
+		return nil, nil, service.AlreadyStoppedError{Name: target.Name()}
 	}
+	// A new start is only safe once the previous execution has been unregistered.
+	stopped := instance.stopRequests[target]
+	if stopped == nil {
+		stopped = make(chan struct{})
+		instance.stopRequests[target] = stopped
+	}
+	delete(instance.restartRequests, target)
+	return execution, stopped, nil
 }
 
 // StopAll stop all running serivces.
@@ -244,47 +251,44 @@ func (instance *Execution) StopAll() {
 
 // Restart stops and restarts the given service.
 func (instance *Execution) Restart(target *service.Service) error {
-	instance.doRLock()
-	if stopRequested, ok := instance.stopRequests[target]; ok && stopRequested {
-		instance.doRUnlock()
+	instance.doWLock()
+	if instance.stopRequests[target] != nil {
+		instance.doWUnlock()
 		return service.AlreadyStoppedError{Name: target.Name()}
 	}
 	execution, ok := instance.executions[target]
 	if !ok {
-		instance.doRUnlock()
+		instance.doWUnlock()
 		return instance.Start(target)
 	}
 	instance.restartRequests[target] = true
-	instance.doRUnlock()
+	instance.doWUnlock()
 	execution.Stop()
 	return nil
 }
 
 // Stop stops the given service.
 func (instance *Execution) Stop(target *service.Service) error {
-	instance.doRLock()
-	execution, ok := instance.executions[target]
-	if !ok {
-		instance.doRUnlock()
-		return service.AlreadyStoppedError{Name: target.Name()}
+	execution, stopped, err := instance.requestStop(target)
+	if err != nil {
+		return err
 	}
-	instance.doRUnlock()
-	instance.registerStopRequestsFor(execution)
 	execution.Stop()
+	<-stopped
 	return nil
 }
 
 // Kill kills the given service.
 func (instance *Execution) Kill(target *service.Service) error {
-	instance.doRLock()
-	execution, ok := instance.executions[target]
-	if !ok {
-		instance.doRUnlock()
-		return service.AlreadyStoppedError{Name: target.Name()}
+	execution, stopped, err := instance.requestStop(target)
+	if err != nil {
+		return err
 	}
-	instance.doRUnlock()
-	instance.registerStopRequestsFor(execution)
-	return execution.Kill()
+	if err := execution.Kill(); err != nil {
+		return err
+	}
+	<-stopped
+	return nil
 }
 
 // Signal sends the given signal to the given service.
@@ -338,8 +342,13 @@ func (instance *Execution) allExecutions() []*service.Execution {
 func (instance *Execution) doUnregisterExecution(target *service.Execution) {
 	instance.doWLock()
 	defer instance.doWUnlock()
-	delete(instance.executions, target.Service())
-	delete(instance.restartRequests, target.Service())
+	s := target.Service()
+	delete(instance.executions, s)
+	delete(instance.restartRequests, s)
+	if stopped := instance.stopRequests[s]; stopped != nil {
+		delete(instance.stopRequests, s)
+		close(stopped)
+	}
 	instance.wg.Done()
 }
 
@@ -362,6 +371,8 @@ func (instance *Execution) doRUnlock() {
 // GetFor queries the current active service execution for the given service.
 // Returns "false" if no current execution matches.
 func (instance *Execution) GetFor(s *service.Service) (*service.Execution, bool) {
+	instance.doRLock()
+	defer instance.doRUnlock()
 	result, ok := instance.executions[s]
 	return result, ok
 }
