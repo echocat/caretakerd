@@ -38,15 +38,15 @@ func testGoCode(t target) {
 }
 
 func testBinary(branch, commit string, t target) {
-	testBinaryByExpectingResponse(t, `Version:      TEST`+branch+`TEST`, t.executable(), "version")
-	testBinaryByExpectingResponse(t, `Git revision: TEST`+commit+`TEST`, t.executable(), "version")
+	testBinaryByExpectingResponse("CGO_ENABLED=0", "go", "version", "-m", t.executable())
+	testBinaryByExpectingResponse(`Version:      TEST`+branch+`TEST`, t.executable(), "version")
+	testBinaryByExpectingResponse(`Git revision: TEST`+commit+`TEST`, t.executable(), "version")
 }
 
-func testBinaryByExpectingResponse(t target, expectedPartOfResponse string, args ...string) {
-	cmd := append([]string{t.executable()}, args...)
+func testBinaryByExpectingResponse(expectedPartOfResponse string, args ...string) {
 	response := executeAndRecord(args...)
 	if !strings.Contains(response, expectedPartOfResponse) {
 		panic(fmt.Sprintf("Command failed [%s]\nResponse should contain: %s\nBut response was: %s",
-			quoteAllIfNeeded(cmd...), expectedPartOfResponse, response))
+			quoteAndJoin(args...), expectedPartOfResponse, response))
 	}
 }

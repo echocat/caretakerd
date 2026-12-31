@@ -40,7 +40,7 @@ func buildBinary(branch, commit string, t target, forTesting bool) {
 	outputName := t.executable()
 	must(os.MkdirAll(filepath.Dir(outputName), 0755))
 	executeTo(func(cmd *exec.Cmd) {
-		cmd.Env = append(os.Environ(), "GOOS="+t.os, "GOARCH="+t.arch, "GO111MODULE=on")
+		cmd.Env = append(os.Environ(), "GOOS="+t.os, "GOARCH="+t.arch, "GO111MODULE=on", "CGO_ENABLED=0")
 	}, os.Stderr, os.Stdout, "go", "build", "-ldflags", ldFlags, "-o", outputName, "./main")
 }
 
