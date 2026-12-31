@@ -74,14 +74,6 @@ func quoteIfNeeded(what string) string {
 	return what
 }
 
-func quoteAllIfNeeded(in ...string) []string {
-	out := make([]string, len(in))
-	for i, a := range in {
-		out[i] = quoteIfNeeded(a)
-	}
-	return out
-}
-
 func quoteAndJoin(in ...string) string {
 	out := make([]string, len(in))
 	for i, a := range in {
