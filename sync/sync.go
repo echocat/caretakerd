@@ -48,6 +48,8 @@ func finalizeSyncGroup(instance *Group) {
 // Interrupt interrupts every action on this SyncGroup.
 // After calling this method the instance is no longer usable anymore.
 func (instance *Group) Interrupt() {
+	instance.lock.Lock()
+	defer instance.doUnlock()
 	for interruptable := range instance.interruptables {
 		interruptable.Interrupt()
 	}
